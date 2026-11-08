@@ -387,52 +387,75 @@ function initLeetCodeStats() {
     };
     const renderAll = (elements, value) => elements.forEach(element => renderStat(element, value));
 
-    const solvedRequest = fetch(`https://alfa-leetcode-api.onrender.com/${encodeURIComponent(username)}/solved`)
-        .then(response => {
-            if (!response.ok) throw new Error(`LeetCode solved request failed: ${response.status}`);
-            return response.json();
-        })
-        .then(result => {
-            const solved = result.solvedProblem;
-            if (typeof solved !== 'number') throw new Error('Solved count unavailable');
-            renderAll(solvedElements, solved);
-        })
-        .catch(error => {
-            renderAll(solvedElements, Number(statElement?.dataset.fallback || 401));
-            console.warn('[LeetCode] Could not load live stats.', error);
-        });
+    let lastSolved = null;
+    let lastViews = null;
+    let lastFetched = 0;
+    const REFRESH_INTERVAL = 5 * 60 * 1000; // Auto-update every 5 minutes
 
-    const communityQuery = `
-        query communityStats($username: String!) {
-            matchedUser(username: $username) {
-                profile {
-                    postViewCount
+    const fetchStats = async () => {
+        lastFetched = Date.now();
+
+        // 1. Fetch live solved problems from alfa-leetcode-api
+        try {
+            const response = await fetch(`https://alfa-leetcode-api.onrender.com/${encodeURIComponent(username)}/solved`);
+            if (!response.ok) throw new Error(`LeetCode solved request failed: ${response.status}`);
+            const result = await response.json();
+            const solved = result.solvedProblem;
+            if (typeof solved === 'number' && solved !== lastSolved) {
+                lastSolved = solved;
+                renderAll(solvedElements, solved);
+            }
+        } catch (error) {
+            if (lastSolved === null) {
+                lastSolved = Number(statElement?.dataset.fallback || 420);
+                renderAll(solvedElements, lastSolved);
+            }
+            console.warn('[LeetCode] Could not load live solved stats:', error.message);
+        }
+
+        // 2. Fetch views (or fallback if blocked by browser CORS)
+        try {
+            const communityQuery = `
+                query communityStats($username: String!) {
+                    matchedUser(username: $username) {
+                        profile {
+                            postViewCount
+                        }
+                    }
                 }
+            `;
+            const viewsResponse = await fetch('https://leetcode.com/graphql', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ query: communityQuery, variables: { username } })
+            });
+            if (!viewsResponse.ok) throw new Error(`LeetCode community request failed: ${viewsResponse.status}`);
+            const result = await viewsResponse.json();
+            const views = result.data?.matchedUser?.profile?.postViewCount;
+            if (typeof views === 'number' && views !== lastViews) {
+                lastViews = views;
+                renderAll(viewsElements, views);
+            }
+        } catch (error) {
+            if (lastViews === null) {
+                lastViews = Number(viewsElements[0]?.dataset.fallback || 4843);
+                renderAll(viewsElements, lastViews);
             }
         }
-    `;
+    };
 
-    const viewsRequest = fetch('https://leetcode.com/graphql', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: communityQuery, variables: { username } })
-    })
-        .then(response => {
-            if (!response.ok) throw new Error(`LeetCode community request failed: ${response.status}`);
-            return response.json();
-        })
-        .then(result => {
-            const views = result.data?.matchedUser?.profile?.postViewCount;
-            if (typeof views !== 'number') throw new Error('Solution views unavailable');
-            renderAll(viewsElements, views);
-        })
-        .catch(error => {
-            const fallback = Number(viewsElements[0]?.dataset.fallback || 4843);
-            renderAll(viewsElements, fallback);
-            console.warn('[LeetCode] Could not load community stats.', error);
-        });
+    // Initial fetch on page load
+    fetchStats();
 
-    Promise.allSettled([solvedRequest, viewsRequest]);
+    // Auto-refresh every 5 minutes
+    setInterval(fetchStats, REFRESH_INTERVAL);
+
+    // Refresh when user returns to tab if 5+ minutes have passed
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && Date.now() - lastFetched >= REFRESH_INTERVAL) {
+            fetchStats();
+        }
+    });
 }
 
 function animateSlotMachine(container, targetString) {
