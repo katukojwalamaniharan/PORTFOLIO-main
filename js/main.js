@@ -380,15 +380,49 @@ function initLeetCodeStats() {
 
     const username = statElement?.getAttribute('data-username') || 'maniharanchary';
     const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const renderStat = (element, value) => {
-        const formattedValue = value.toLocaleString();
-        if (reduceMotion) element.textContent = formattedValue;
-        else animateSlotMachine(element, formattedValue);
-    };
-    const renderAll = (elements, value) => elements.forEach(element => renderStat(element, value));
 
-    let lastSolved = null;
-    let lastViews = null;
+    const renderStat = (element, value) => {
+        const formattedValue = Number(value).toLocaleString();
+        if (reduceMotion) {
+            element.textContent = formattedValue;
+        } else {
+            animateSlotMachine(element, formattedValue);
+        }
+    };
+
+    let latestSolved = Number(statElement?.dataset.fallback || 420);
+    let latestViews = Number(viewsElements[0]?.dataset.fallback || 4843);
+    const animatedElements = new Set();
+
+    // Render hero view count immediately on load so it is never missing
+    const heroViews = document.querySelector('.hero-view-count');
+    if (heroViews) {
+        animatedElements.add(heroViews);
+        renderStat(heroViews, latestViews);
+    }
+
+    // IntersectionObserver triggers animation when other stats are scrolled into view
+    const observer = new IntersectionObserver((entries) => {
+        entries.forEach(entry => {
+            if (entry.isIntersecting) {
+                const el = entry.target;
+                if (!animatedElements.has(el)) {
+                    animatedElements.add(el);
+                    if (el.classList.contains('leetcode-solved')) {
+                        renderStat(el, latestSolved);
+                    } else if (el.classList.contains('leetcode-views')) {
+                        renderStat(el, latestViews);
+                    }
+                }
+            }
+        });
+    }, { threshold: 0.1 });
+
+    solvedElements.forEach(el => observer.observe(el));
+    viewsElements.forEach(el => {
+        if (el !== heroViews) observer.observe(el);
+    });
+
     let lastFetched = 0;
     const REFRESH_INTERVAL = 5 * 60 * 1000; // Auto-update every 5 minutes
 
@@ -401,19 +435,22 @@ function initLeetCodeStats() {
             if (!response.ok) throw new Error(`LeetCode solved request failed: ${response.status}`);
             const result = await response.json();
             const solved = result.solvedProblem;
-            if (typeof solved === 'number' && solved !== lastSolved) {
-                lastSolved = solved;
-                renderAll(solvedElements, solved);
+            if (typeof solved === 'number' && solved > 0) {
+                const changed = solved !== latestSolved;
+                latestSolved = solved;
+                solvedElements.forEach(el => {
+                    if (animatedElements.has(el)) {
+                        if (changed) renderStat(el, latestSolved);
+                    } else {
+                        // Will animate with latestSolved when scrolled into view
+                    }
+                });
             }
         } catch (error) {
-            if (lastSolved === null) {
-                lastSolved = Number(statElement?.dataset.fallback || 420);
-                renderAll(solvedElements, lastSolved);
-            }
             console.warn('[LeetCode] Could not load live solved stats:', error.message);
         }
 
-        // 2. Fetch views (or fallback if blocked by browser CORS)
+        // 2. Fetch views (or keep latest fallback)
         try {
             const communityQuery = `
                 query communityStats($username: String!) {
@@ -429,22 +466,25 @@ function initLeetCodeStats() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ query: communityQuery, variables: { username } })
             });
-            if (!viewsResponse.ok) throw new Error(`LeetCode community request failed: ${viewsResponse.status}`);
-            const result = await viewsResponse.json();
-            const views = result.data?.matchedUser?.profile?.postViewCount;
-            if (typeof views === 'number' && views !== lastViews) {
-                lastViews = views;
-                renderAll(viewsElements, views);
+            if (viewsResponse.ok) {
+                const result = await viewsResponse.json();
+                const views = result.data?.matchedUser?.profile?.postViewCount;
+                if (typeof views === 'number' && views > 0) {
+                    const changed = views !== latestViews;
+                    latestViews = views;
+                    viewsElements.forEach(el => {
+                        if (animatedElements.has(el) && changed) {
+                            renderStat(el, latestViews);
+                        }
+                    });
+                }
             }
         } catch (error) {
-            if (lastViews === null) {
-                lastViews = Number(viewsElements[0]?.dataset.fallback || 4843);
-                renderAll(viewsElements, lastViews);
-            }
+            // Keep current views without breaking
         }
     };
 
-    // Initial fetch on page load
+    // Initial fetch in background
     fetchStats();
 
     // Auto-refresh every 5 minutes
@@ -465,6 +505,8 @@ function animateSlotMachine(container, targetString) {
     container.style.overflow = 'hidden';
     container.style.height = '1.2em';
 
+    const strips = [];
+
     // Add Digits
     for (let i = 0; i < targetString.length; i++) {
         const digit = targetString[i];
@@ -480,18 +522,10 @@ function animateSlotMachine(container, targetString) {
         // Decide direction: 50% Up, 50% Down
         const direction = Math.random() > 0.5 ? 'up' : 'down';
 
-        // Generate number sequence
-        // We act as if we repeat 0-9 a few times to simulate spinning
         const loops = 3;
-        let content = '';
-
-        // Check if numerical or symbol
-        const targetNum = parseInt(digit);
+        const targetNum = parseInt(digit, 10);
 
         if (!isNaN(targetNum)) {
-            // It is a number
-            // Standard Sequence
-            const seq = '0 1 2 3 4 5 6 7 8 9 ';
             const numArr = [];
             for (let j = 0; j < loops * 10; j++) {
                 numArr.push(j % 10);
@@ -514,37 +548,40 @@ function animateSlotMachine(container, targetString) {
             digitWrapper.appendChild(strip);
             container.appendChild(digitWrapper);
 
-            // Set styles
-            // Animation
-            // FLIP layout to force reflow
-
             // Initial State
-            if (direction === 'up') {
-                strip.style.transform = 'translateY(0)';
-            } else {
-                strip.style.transform = `translateY(calc(-100% + 1.2em))`;
-            }
+            const startTransform = direction === 'up' ? 'translateY(0)' : 'translateY(calc(-100% + 1.2em))';
+            const endTransform = direction === 'up' ? 'translateY(calc(-100% + 1.2em))' : 'translateY(0)';
+            strip.style.transform = startTransform;
 
-            // Forced Reflow
-            strip.offsetHeight;
-
-            // Transition
-            const duration = 1500 + Math.random() * 1000;
-            strip.style.transition = `transform ${duration}ms cubic-bezier(0.1, 0.7, 0.1, 1)`;
-
-            // Final State
-            if (direction === 'up') {
-                strip.style.transform = `translateY(calc(-100% + 1.2em))`;
-            } else {
-                strip.style.transform = 'translateY(0)';
-            }
-
+            const duration = 1200 + Math.random() * 800;
+            strips.push({ strip, endTransform, duration });
         } else {
-            // Non-numeric (e.g., '+')
+            // Non-numeric (e.g., ',')
             const span = document.createElement('span');
             span.textContent = digit;
             span.className = 'slot-symbol';
             container.appendChild(span);
         }
+    }
+
+    const maxDuration = strips.length > 0 ? Math.max(...strips.map(s => s.duration)) : 0;
+
+    // Double requestAnimationFrame ensures browser paints initial state before triggering transition
+    requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+            strips.forEach(({ strip, endTransform, duration }) => {
+                strip.style.transition = `transform ${duration}ms cubic-bezier(0.1, 0.7, 0.1, 1)`;
+                strip.style.transform = endTransform;
+            });
+        });
+    });
+
+    // Solidify into clean static text after the animation completes so it never clips or disappears
+    if (maxDuration > 0) {
+        setTimeout(() => {
+            container.textContent = targetString;
+            container.style.height = '';
+            container.style.overflow = '';
+        }, maxDuration + 80);
     }
 }

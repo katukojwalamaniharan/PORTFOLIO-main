@@ -375,6 +375,7 @@ section + section {
     font-family: inherit;
     font-size: inherit;
     letter-spacing: inherit;
+    line-height: 1.2em !important;
 }
 
 .hero-description {
